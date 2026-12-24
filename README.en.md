@@ -4,7 +4,7 @@
 
 Both macOS and Windows support **Codex, Claude Code, Claude Desktop (chat gateway + media MCP), and Antigravity**. Antigravity connects directly to CUMOB's Gemini gateway without Google sign-in or CC Switch.
 
-<video src="https://github.com/user-attachments/assets/610ba7e4-f3a6-4f2e-a85c-f967b7eb2b38" controls preload="metadata" width="720"></video>
+<video src="https://github.com/user-attachments/assets/fe5356b1-dfa9-41d6-9f30-ad513ce2ded2" controls preload="metadata" width="720"></video>
 
 > Select one client or Install all. Install all skips undetected clients, asks for the Key once, and reports each result. Unattended defaults are unchanged: Bash selects detected Codex / Claude Code clients, and Windows defaults to Codex.
 
