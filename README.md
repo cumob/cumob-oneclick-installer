@@ -4,7 +4,7 @@
 
 macOS 和 Windows 双击入口都支持 **Codex、Claude Code、Claude Desktop（聊天网关 + 媒体 MCP）、Antigravity**。Antigravity 使用 CUMOB 的 Gemini 网关直连，无需登录 Google 或运行 CC Switch。
 
-<video src="https://raw.githubusercontent.com/cumob/cumob-oneclick-installer/main/assets/promo/cumob-installer-promo.mp4" controls preload="metadata" width="720"></video>
+<video src="https://github.com/user-attachments/assets/610ba7e4-f3a6-4f2e-a85c-f967b7eb2b38" controls preload="metadata" width="720"></video>
 
 > 菜单可选一个客户端或「全部安装」。全部安装会跳过未检测到的客户端，只问一次 Key，并逐项报告结果。非交互默认行为不变：Bash 自动选择 Codex / Claude Code；Windows 默认 Codex。
 
