@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-Both macOS and Windows support **Codex, Claude Code, Claude Desktop (media MCP), and Antigravity**. Antigravity connects directly to CUMOB's Gemini gateway without Google sign-in or CC Switch.
+Both macOS and Windows support **Codex, Claude Code, Claude Desktop (chat gateway + media MCP), and Antigravity**. Antigravity connects directly to CUMOB's Gemini gateway without Google sign-in or CC Switch.
 
 > Select one client or Install all. Install all skips undetected clients, asks for the Key once, and reports each result. Unattended defaults are unchanged: Bash selects detected Codex / Claude Code clients, and Windows defaults to Codex.
 
@@ -12,13 +12,13 @@ Depending on the selected client, the installer:
 2. Writes the CUMOB provider configuration
 3. Configures the authenticated CUMOB remote catalog at `/v1/codex/models`
 4. Merges the CUMOB API Key into Codex `auth.json`
-5. Configures the Antigravity gateway, chat model, and media Skill, or registers the Claude Desktop media MCP
+5. Configures the Antigravity chat gateway, or configures the Claude Desktop CUMOB chat gateway and installs media MCP
 
 ## Goals
 
 - **Codex:** Configure the CUMOB provider, model catalog, permission policy, and `auth.json`, then install the Skill.
-- **Claude Code:** Configure CUMOB / OpenAI-compatible environment variables in `settings.json`, install the Skill, and create the `/cumob-media` command.
-- **Claude Desktop:** Register the image and video MCP tools without changing chat or sign-in.
+- **Claude Code:** Configure the CUMOB Anthropic-compatible chat gateway, install the media Skill, and create the `/cumob-media` command.
+- **Claude Desktop:** Activate the CUMOB chat gateway in a Claude Desktop profile that supports third-party inference, and register image / video MCP tools. It remains the same Claude Desktop client.
 - **Antigravity:** Configure the Gemini gateway and default chat model, and install the media Skill. The app reads the CUMOB model catalog directly.
 - Users only need a tiny install entry file and a double-click; the installer pulls the Skill and config template from GitHub and validates the catalog on CUMOB. The local installer copy can be deleted afterward.
 - Real API keys are never packaged.
@@ -26,18 +26,20 @@ Depending on the selected client, the installer:
 
 ## Repositories
 
-- Installer: [`66964432/cumob-oneclick-installer`](https://github.com/66964432/cumob-oneclick-installer)
-- Skill: [`66964432/cumob-media-generation`](https://github.com/66964432/cumob-media-generation)
-- Latest release: https://github.com/66964432/cumob-oneclick-installer/releases/latest
+- Installer: [`cumob/cumob-oneclick-installer`](https://github.com/cumob/cumob-oneclick-installer)
+- Skill: [`cumob/cumob-media-generation`](https://github.com/cumob/cumob-media-generation)
+- Latest release: https://github.com/cumob/cumob-oneclick-installer/releases/latest
 
 ## Client Support
 
 | Client | Automatically configured | Default directory |
 | --- | --- | --- |
 | OpenAI Codex | CUMOB provider, model catalog, `config.toml`, `auth.json`, and Skill | `~/.codex` |
-| Claude Code | `settings.json` environment variables, Skill, and `/cumob-media` custom command | `~/.claude` |
-| Claude Desktop | `cumob-media` MCP tools | macOS: `~/Library/Application Support/Claude/`; Windows: `%APPDATA%\Claude\` or app package config |
+| Claude Code | CUMOB Anthropic chat gateway, Skill, and `/cumob-media` command | `~/.claude` |
+| Claude Desktop | CUMOB chat gateway config and `cumob-media` MCP tools | MCP: macOS `~/Library/Application Support/Claude/` or `Claude-3p/`; Windows `%APPDATA%\Claude\` or `Claude-3p\`; chat profiles live in the app's `configLibrary/` |
 | Antigravity | CUMOB `genai` gateway, API key, default chat model, and media Skill | `~/.gemini/config/config.json` (Windows: `%USERPROFILE%\.gemini\config\config.json`) |
+
+> **Keep Claude config paths separate:** Claude Code chat settings live at `~/.claude/settings.json`. Claude Desktop's media MCP uses its own `claude_desktop_config.json`. These are different products; the Desktop MCP file is not a Claude Code settings file.
 
 ### Codex
 
@@ -51,16 +53,18 @@ The Codex install writes or updates:
 
 The Claude Code install:
 
-- Merges or creates `settings.json`, preserving existing settings, and writes `CUMOB_API_KEY`, `CUMOB_BASE_URL`, `OPENAI_API_KEY`, and `OPENAI_BASE_URL`
+- Merges or creates `settings.json`, preserving other settings, and writes Claude Code's native `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, plus the media Skill's `CUMOB_BASE_URL` and `CUMOB_API_KEY`
 - Installs `cumob-media-generation` into `skills/cumob-media-generation/`
 - Creates `commands/cumob-media.md`, making `/cumob-media` available for quick image / video Skill usage
 - macOS tries `claude plugin install` when available, falling back to a local copy; Windows PowerShell copies the Skill directly without Git Bash or WSL.
 
-> The Claude Code API key is stored in the `settings.json` environment configuration. Protect this file like any other local secret.
+> Chat and media use the same CUMOB key, exposed to their respective client / Skill through Anthropic and `CUMOB_*` environment variables. The key is stored in plaintext in `settings.json`; the installer keeps a restricted-permission backup under `~/.claude/backups/`.
 
 ### Claude Desktop
 
-Quit Claude Desktop before installing. The installer reuses the existing MCP server from `cumob-media-generation` and needs Node.js 18+ and npm. It installs locked dependencies, verifies tool discovery, backs up the existing configuration, and merges only `mcpServers.cumob-media`. If several configs exist, choose the active one or set `CLAUDE_DESKTOP_CONFIG_PATH`. Restart Claude Desktop to use the tools; this does not change chat or sign-in.
+Quit Claude Desktop before installing. The installer reuses the MCP server from `cumob-media-generation` and needs Node.js 18+ and npm. It installs locked dependencies, verifies tool discovery, and merges `mcpServers.cumob-media`. If the active Claude Desktop profile declares support for third-party inference, the installer also writes a CUMOB profile to the app's `configLibrary/` and activates it as the current chat gateway. Other profiles are preserved, and replaced files are backed up. The installer detects the matching Desktop profile automatically; use `CLAUDE_DESKTOP_CONFIG_PATH` to select an MCP config explicitly if needed.
+
+**Claude Desktop is still the same app.** Third-party inference is a gateway mode, not a separate client. The installer does not confuse Claude Code's `~/.claude/settings.json` with Desktop settings and does not default to a JSON file that users must import manually. If the current Desktop profile does not support third-party inference, the installer explicitly reports that the media MCP was installed but chat routing was unchanged. Enable/select third-party inference in that Claude Desktop, quit it, and rerun the installer. Set `CLAUDE_DESKTOP_CHAT_CONFIG_DIR` to override the app data directory (the `configLibrary/` directory is inside it). Chat profiles and MCP environment settings contain a plaintext API key; macOS file permissions restrict access to the current user, and Windows ACLs restrict it to the current user. Protect backups as well.
 
 ### Antigravity
 
@@ -123,7 +127,7 @@ If the console labels differ slightly from the wording above, follow the UI on t
 
 #### macOS
 
-1. Download: [`install-macos.command`](https://github.com/66964432/cumob-oneclick-installer/releases/latest/download/install-macos.command)
+1. Download: [`install-macos.command`](https://github.com/cumob/cumob-oneclick-installer/releases/latest/download/install-macos.command)
 2. Double-click to run
 3. If macOS blocks the file:
    - Right-click the file → Open
@@ -136,7 +140,7 @@ If the console labels differ slightly from the wording above, follow the UI on t
 
 #### Windows
 
-1. Download: [`install-windows.cmd`](https://github.com/66964432/cumob-oneclick-installer/releases/latest/download/install-windows.cmd)
+1. Download: [`install-windows.cmd`](https://github.com/cumob/cumob-oneclick-installer/releases/latest/download/install-windows.cmd)
 2. Double-click to run
 3. If SmartScreen blocks it, choose Run anyway
 4. Choose a client or Install all
@@ -167,7 +171,7 @@ Run these commands in an empty, writable directory to avoid overwriting an exist
 Requires Bash, curl, and unzip. This command reuses the macOS launcher. It has not yet been tested on Linux.
 
 ```bash
-curl -fsSL https://github.com/66964432/cumob-oneclick-installer/releases/latest/download/install-macos.command -o install-macos.command && bash install-macos.command
+curl -fsSL https://github.com/cumob/cumob-oneclick-installer/releases/latest/download/install-macos.command -o install-macos.command && bash install-macos.command
 ```
 
 #### Windows (CMD and PowerShell)
@@ -175,7 +179,7 @@ curl -fsSL https://github.com/66964432/cumob-oneclick-installer/releases/latest/
 Requires `curl.exe` and Windows PowerShell 5.1. Windows 10 version 1803 and later, and Windows 11, include `curl.exe` by default. Copy the entire line, including the outer `cmd.exe /d /c` and double quotes, so that CMD handles the download and execution logic.
 
 ```cmd
-cmd.exe /d /c "curl.exe -fL https://github.com/66964432/cumob-oneclick-installer/releases/latest/download/install-windows.cmd -o install-windows.cmd && .\install-windows.cmd"
+cmd.exe /d /c "curl.exe -fL https://github.com/cumob/cumob-oneclick-installer/releases/latest/download/install-windows.cmd -o install-windows.cmd && .\install-windows.cmd"
 ```
 
 The `&&` operator prevents the launcher from running if the download fails. Both commands reuse the existing installer and configuration workflow. The Windows command has not been tested on Windows as part of this documentation update.
@@ -184,12 +188,12 @@ The `&&` operator prevents the launcher from running if the download fails. Both
 
 Install Git before using this method. Run `git --version` to check whether it is available. If needed, download and install the version for your system from the [Git website](https://git-scm.com/downloads), then reopen your terminal and check again.
 
-You can also use the double-click or Git-free command-line method above, or [download the source ZIP from GitHub](https://github.com/66964432/cumob-oneclick-installer/archive/refs/heads/main.zip), extract it, enter the extracted directory, and run the installer script for your platform.
+You can also use the double-click or Git-free command-line method above, or [download the source ZIP from GitHub](https://github.com/cumob/cumob-oneclick-installer/archive/refs/heads/main.zip), extract it, enter the extracted directory, and run the installer script for your platform.
 
 macOS / Linux:
 
 ```bash
-git clone https://github.com/66964432/cumob-oneclick-installer.git
+git clone https://github.com/cumob/cumob-oneclick-installer.git
 cd cumob-oneclick-installer
 bash install.sh
 ```
@@ -197,7 +201,7 @@ bash install.sh
 Windows PowerShell:
 
 ```powershell
-git clone https://github.com/66964432/cumob-oneclick-installer.git
+git clone https://github.com/cumob/cumob-oneclick-installer.git
 cd cumob-oneclick-installer
 .\install.ps1
 ```
@@ -271,7 +275,7 @@ Check the selected client:
 2. `~/.claude/skills/cumob-media-generation/SKILL.md` exists
 3. The `/cumob-media` command is available, or Claude Code can invoke the Skill directly
 
-**Claude Desktop:** Restart and confirm that `cumob-media` provides the `generate_image` and `generate_video` tools.
+**Claude Desktop:** Restart and confirm that `cumob-media` provides the `generate_image` and `generate_video` tools. If third-party inference is enabled, send a chat message to verify that the active gateway is CUMOB.
 
 **Antigravity:** Restart and check the CUMOB model catalog and `cumob-media-generation` Skill. The media launcher reads the standard `~/.gemini/config/config.json`; use `ANTIGRAVITY_CONFIG_PATH` to test the installer against a temporary config.
 
@@ -348,7 +352,7 @@ Image and video models are provider settings and remain managed by `image_model`
 - Release packages and the repository never include real API keys
 - The API Key is not passed as a CLI argument and is not written to install logs
 - For Codex, a new key is written only to `OPENAI_API_KEY` in `auth.json`
-- For Claude Code, a new key is written to `CUMOB_API_KEY` and `OPENAI_API_KEY` in `settings.json`
+- For Claude Code, the key is written to `ANTHROPIC_AUTH_TOKEN` (Bearer auth) and the media Skill's `CUMOB_API_KEY`; the installer no longer adds redundant `OPENAI_*` variables
 - Existing unrelated auth / settings fields are preserved
 - If no key is entered, existing authentication data is kept
 
@@ -379,12 +383,13 @@ bash install.sh --dry-run
 Custom Codex / Claude Code homes:
 
 ```bash
-CODEX_HOME="/custom/codex" CLAUDE_HOME="/custom/claude" bash install.sh
+CODEX_HOME="/custom/codex" CLAUDE_HOME="/custom/claude" CLAUDE_DESKTOP_CHAT_CONFIG_DIR="$HOME/Library/Application Support/Claude-3p" bash install.sh
 ```
 
 ```powershell
 $env:CODEX_HOME = "D:\CodexHome"
 $env:CLAUDE_HOME = "$env:USERPROFILE\.claude"
+$env:CLAUDE_DESKTOP_CHAT_CONFIG_DIR = "$env:APPDATA\Claude-3p"
 .\install.ps1
 ```
 
@@ -397,8 +402,8 @@ bash install.sh --dry-run
 Custom remote sources:
 
 ```bash
-export CUMOB_INSTALLER_URL="https://github.com/66964432/cumob-oneclick-installer/archive/refs/heads/main.zip"
-export CUMOB_SKILL_URL="https://github.com/66964432/cumob-media-generation/archive/refs/heads/main.zip"
+export CUMOB_INSTALLER_URL="https://github.com/cumob/cumob-oneclick-installer/archive/refs/heads/main.zip"
+export CUMOB_SKILL_URL="https://github.com/cumob/cumob-media-generation/archive/refs/heads/main.zip"
 bash install.sh
 ```
 
@@ -424,8 +429,8 @@ Confirm that:
 - GitHub is reachable
 - No corporate proxy / firewall is blocking the download
 - These repositories are accessible:
-  - `https://github.com/66964432/cumob-oneclick-installer`
-  - `https://github.com/66964432/cumob-media-generation`
+  - `https://github.com/cumob/cumob-oneclick-installer`
+  - `https://github.com/cumob/cumob-media-generation`
 
 Then run the installer again.
 
@@ -483,7 +488,7 @@ The system may lack `curl.exe`, or it may be missing from PATH. The easiest opti
 Alternatively, open **Windows PowerShell** and run these two lines in an empty, writable directory. Run the second line only after confirming that the first download succeeded.
 
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/66964432/cumob-oneclick-installer/releases/latest/download/install-windows.cmd" -OutFile "install-windows.cmd" -ErrorAction Stop
+Invoke-WebRequest -Uri "https://github.com/cumob/cumob-oneclick-installer/releases/latest/download/install-windows.cmd" -OutFile "install-windows.cmd" -ErrorAction Stop
 .\install-windows.cmd
 ```
 
@@ -491,7 +496,7 @@ These PowerShell-specific commands cannot be run in CMD.
 
 ### 10. GitHub is unreachable or the installer download fails
 
-Check your network, proxy, and firewall. Confirm that the [latest release page](https://github.com/66964432/cumob-oneclick-installer/releases/latest) and [source ZIP](https://github.com/66964432/cumob-oneclick-installer/archive/refs/heads/main.zip) are accessible. If the repository page opens but downloads fail, check whether your proxy / firewall allows GitHub's redirected download domains, including `release-assets.githubusercontent.com` and `codeload.github.com`.
+Check your network, proxy, and firewall. Confirm that the [latest release page](https://github.com/cumob/cumob-oneclick-installer/releases/latest) and [source ZIP](https://github.com/cumob/cumob-oneclick-installer/archive/refs/heads/main.zip) are accessible. If the repository page opens but downloads fail, check whether your proxy / firewall allows GitHub's redirected download domains, including `release-assets.githubusercontent.com` and `codeload.github.com`.
 
 After a failed command-line download, avoid manually running an old or incomplete launcher file. Download it again when the connection is restored, or use your browser to download the launcher from the release page and double-click it. Installation still needs GitHub access to fetch the latest installer logic and Skill. Downloading the launcher alone does not enable offline installation.
 

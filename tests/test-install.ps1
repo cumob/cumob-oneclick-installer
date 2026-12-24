@@ -340,13 +340,16 @@ localeOverride = "zh-CN"
         throw 'Combined installation did not configure the Antigravity Gemini gateway.'
     }
     $env:CLAUDE_HOME = Join-Path $testRoot 'claude-code'
-    $env:CLAUDE_DESKTOP_CONFIG_PATH = Join-Path $testRoot 'desktop/claude_desktop_config.json'
+    $env:CLAUDE_DESKTOP_CONFIG_PATH = Join-Path $testRoot 'desktop-3p/claude_desktop_config.json'
+    $env:CLAUDE_DESKTOP_CHAT_CONFIG_DIR = Join-Path $testRoot 'desktop-3p'
     $env:CUMOB_SKILL_SOURCE_DIR = Join-Path $testRoot 'all-skill'
-    New-Item -ItemType Directory -Force -Path $env:CLAUDE_HOME, (Split-Path $env:CLAUDE_DESKTOP_CONFIG_PATH) | Out-Null
+    New-Item -ItemType Directory -Force -Path $env:CLAUDE_HOME, (Split-Path $env:CLAUDE_DESKTOP_CONFIG_PATH), (Join-Path $env:CLAUDE_DESKTOP_CHAT_CONFIG_DIR 'configLibrary') | Out-Null
     $claudeSettings = Join-Path $env:CLAUDE_HOME 'settings.json'
     [IO.File]::WriteAllText($claudeSettings, '{"env":{"KEEP":"separate","ANTHROPIC_BASE_URL":"https://keep.invalid"}}')
-    $desktopSeed = '{"mcpServers":{"other":{"command":"keep-me"}},"extra":true}'
+    $desktopSeed = '{"mcpServers":{"other":{"command":"keep-me"}},"deploymentMode":"3p","extra":true}'
     [IO.File]::WriteAllText($env:CLAUDE_DESKTOP_CONFIG_PATH, $desktopSeed)
+    [IO.File]::WriteAllText((Join-Path $env:CLAUDE_DESKTOP_CHAT_CONFIG_DIR 'configLibrary/_meta.json'), '{"appliedId":"user-profile","entries":[{"id":"user-profile","name":"Keep existing profile"}]}')
+    [IO.File]::WriteAllText((Join-Path $env:CLAUDE_DESKTOP_CHAT_CONFIG_DIR 'configLibrary/user-profile.json'), '{"inferenceProvider":"gateway","inferenceGatewayBaseUrl":"https://old.example","inferenceGatewayApiKey":"old-profile-key","inferenceGatewayAuthScheme":"bearer"}')
     Copy-Item -LiteralPath (Join-Path $rootDir 'scripts/install-claude-code.ps1') -Destination $localScripts
     $summary = & $localInstaller -NoPrompt -Target all 6>&1 | Out-String
     foreach ($client in @('codex', 'claude-code', 'claude-desktop', 'antigravity')) {
@@ -354,11 +357,13 @@ localeOverride = "zh-CN"
     }
     if ($summary.Contains($env:CUMOB_INSTALL_API_KEY)) { throw 'All-client installation leaked an API key.' }
     $claude = [IO.File]::ReadAllText($claudeSettings) | ConvertFrom-Json
-    if ($claude.env.KEEP -cne 'separate' -or $claude.env.ANTHROPIC_BASE_URL -cne 'https://keep.invalid' -or
+    if ($claude.env.KEEP -cne 'separate' -or $claude.env.ANTHROPIC_BASE_URL -cne 'https://api.cumob.cn' -or
+        $claude.env.ANTHROPIC_AUTH_TOKEN -cne $env:CUMOB_INSTALL_API_KEY -or $claude.env.ANTHROPIC_API_KEY -or
         $claude.env.CUMOB_API_KEY -cne $env:CUMOB_INSTALL_API_KEY -or $claude.env.CUMOB_BASE_URL -cne 'https://api.cumob.cn/v1' -or
+        $claude.env.OPENAI_API_KEY -or $claude.env.OPENAI_BASE_URL -or
         -not (Test-Path -LiteralPath (Join-Path $env:CLAUDE_HOME 'commands/cumob-media.md')) -or
         -not (Test-Path -LiteralPath (Join-Path $env:CLAUDE_HOME 'skills/cumob-media-generation/SKILL.md'))) {
-        throw 'Claude Code install was incomplete or changed its chat gateway.'
+        throw 'Claude Code chat and media gateway settings were not configured correctly.'
     }
     $desktop = [IO.File]::ReadAllText($env:CLAUDE_DESKTOP_CONFIG_PATH) | ConvertFrom-Json
     $media = $desktop.mcpServers.'cumob-media'
@@ -367,7 +372,21 @@ localeOverride = "zh-CN"
         -not (Test-Path -LiteralPath $media.command) -or -not (Test-Path -LiteralPath $media.args[0])) {
         throw 'Claude Desktop did not preserve settings or register a durable media MCP.'
     }
-    Remove-Item Env:ANTIGRAVITY_CONFIG_PATH, Env:CLAUDE_HOME, Env:CLAUDE_DESKTOP_CONFIG_PATH
+    $configLibrary = Join-Path $env:CLAUDE_DESKTOP_CHAT_CONFIG_DIR 'configLibrary'
+    $desktopMeta = [IO.File]::ReadAllText((Join-Path $configLibrary '_meta.json')) | ConvertFrom-Json
+    $cumobEntries = @($desktopMeta.entries | Where-Object { $_.name -eq 'CUMOB (managed by CUMOB installer)' })
+    if ($cumobEntries.Count -ne 1) { throw 'Claude Desktop CUMOB profile was missing or duplicated.' }
+    $cumobEntry = $cumobEntries[0]
+    $desktopChat = [IO.File]::ReadAllText((Join-Path $configLibrary ($cumobEntry.id + '.json'))) | ConvertFrom-Json
+    $oldProfile = [IO.File]::ReadAllText((Join-Path $configLibrary 'user-profile.json')) | ConvertFrom-Json
+    if ($desktopMeta.appliedId -cne $cumobEntry.id -or $desktopMeta.entries.Count -ne 2 -or
+        $desktopChat.inferenceProvider -cne 'gateway' -or
+        $desktopChat.inferenceGatewayBaseUrl -cne 'https://api.cumob.cn' -or
+        $desktopChat.inferenceGatewayApiKey -cne $env:CUMOB_INSTALL_API_KEY -or
+        $desktopChat.inferenceGatewayAuthScheme -cne 'bearer' -or $oldProfile.inferenceGatewayBaseUrl -cne 'https://old.example') {
+        throw 'Claude Desktop chat gateway was not activated or did not preserve existing profiles.'
+    }
+    Remove-Item Env:ANTIGRAVITY_CONFIG_PATH, Env:CLAUDE_HOME, Env:CLAUDE_DESKTOP_CONFIG_PATH, Env:CLAUDE_DESKTOP_CHAT_CONFIG_DIR
     $env:CUMOB_SKILL_SOURCE_DIR = $originalSkillSource
     $configAfterCn = [IO.File]::ReadAllText($configPath)
     if (-not $configAfterCn.Contains('model_catalog_url = "https://api.cumob.cn/v1/codex/models"')) {
@@ -514,7 +533,7 @@ localeOverride = "zh-CN"
 } finally {
     Remove-Item Env:CUMOB_INSTALL_API_KEY -ErrorAction SilentlyContinue
     Remove-Item Env:CUMOB_SKILL_SOURCE_DIR -ErrorAction SilentlyContinue
-    foreach ($name in @('CUMOB_TEST_CATALOG', 'CUMOB_TEST_EXPECTED_KEY', 'CUMOB_CODEX_CLIENT_VERSION', 'CUMOB_TEST_REQUESTS', 'CUMOB_TEST_MODE', 'ANTIGRAVITY_CONFIG_PATH', 'CLAUDE_HOME', 'CLAUDE_DESKTOP_CONFIG_PATH')) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+    foreach ($name in @('CUMOB_TEST_CATALOG', 'CUMOB_TEST_EXPECTED_KEY', 'CUMOB_CODEX_CLIENT_VERSION', 'CUMOB_TEST_REQUESTS', 'CUMOB_TEST_MODE', 'ANTIGRAVITY_CONFIG_PATH', 'CLAUDE_HOME', 'CLAUDE_DESKTOP_CONFIG_PATH', 'CLAUDE_DESKTOP_CHAT_CONFIG_DIR')) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
     Remove-Item Env:CUMOB_CONFIG_TEMPLATE_URL -ErrorAction SilentlyContinue
     Remove-Item Env:CUMOB_POWERSHELL_FALLBACK_URL -ErrorAction SilentlyContinue
     Remove-Item Env:CUMOB_WINDOWS_IMAGE_LAUNCHER_URL -ErrorAction SilentlyContinue

@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 
-const [target, source, destination] = process.argv.slice(2);
+const [target, source, destination, thirdPartyConfigDirectory] = process.argv.slice(2);
 const nonce = () => `${Date.now()}-${process.pid}`;
 const exists = (file) => { try { fs.lstatSync(file); return true; } catch (e) { if (e.code !== 'ENOENT') throw e; return false; } };
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -65,6 +66,107 @@ function writePrivate(file, bytes) {
     fs.rmSync(file, { force: true });
     throw error;
   }
+}
+
+function writePrivateReplacement(file, bytes) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  if (exists(file) && (!fs.lstatSync(file).isFile() || fs.lstatSync(file).isSymbolicLink())) {
+    throw new Error('Claude Desktop configuration must be a regular file, not a symlink.');
+  }
+  const temp = `${file}.cumob-${nonce()}.tmp`;
+  const backup = exists(file) ? `${file}.cumob-backup-${nonce()}` : '';
+  try {
+    writePrivate(temp, bytes);
+    if (backup) writePrivate(backup, fs.readFileSync(file));
+    fs.renameSync(temp, file);
+    return backup;
+  } finally { fs.rmSync(temp, { force: true }); }
+}
+
+function writePrivateJson(file, value) {
+  return writePrivateReplacement(file, Buffer.from(`${JSON.stringify(value, null, 2)}\n`));
+}
+
+function configureDesktopChatGateway(configPath, desktopConfig, explicitConfigDir, baseUrl, key) {
+  const appDataDir = explicitConfigDir ? path.resolve(explicitConfigDir) : path.dirname(configPath);
+  const isThirdPartyMode = desktopConfig.deploymentMode === '3p' || Boolean(explicitConfigDir) ||
+    path.basename(appDataDir).toLowerCase() === 'claude-3p';
+  if (!isThirdPartyMode) {
+    return { configured: false, reason: 'The selected Claude Desktop profile is not in third-party inference mode.' };
+  }
+
+  const library = path.join(appDataDir, 'configLibrary');
+  const metaPath = path.join(library, '_meta.json');
+  fs.mkdirSync(library, { recursive: true, mode: 0o700 });
+  if (exists(metaPath) && (!fs.lstatSync(metaPath).isFile() || fs.lstatSync(metaPath).isSymbolicLink())) {
+    throw new Error('Claude Desktop configLibrary metadata must be a regular file.');
+  }
+  let meta = { appliedId: null, entries: [] };
+  if (exists(metaPath)) {
+    try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8').replace(/^\uFEFF/, '')); }
+    catch { throw new Error('Invalid Claude Desktop configLibrary metadata; existing settings were not changed.'); }
+    if (!isObject(meta) || !Array.isArray(meta.entries) ||
+        (meta.appliedId !== null && meta.appliedId !== undefined && typeof meta.appliedId !== 'string')) {
+      throw new Error('Invalid Claude Desktop configLibrary metadata; existing settings were not changed.');
+    }
+  }
+
+  const managedName = 'CUMOB (managed by CUMOB installer)';
+  let managed = meta.entries.find((entry) => isObject(entry) && entry.name === managedName);
+  let inheritedOptions = {};
+  if (managed && (typeof managed.id !== 'string' || !/^[a-zA-Z0-9-]{8,64}$/.test(managed.id))) {
+    throw new Error('Invalid managed Claude Desktop gateway profile metadata.');
+  }
+  if (!managed) {
+    // Carry forward the known non-auth profile options while keeping the
+    // original profile and its credentials untouched for one-step rollback.
+    if (typeof meta.appliedId === 'string' && /^[a-zA-Z0-9-]{8,64}$/.test(meta.appliedId)) {
+      const activePath = path.join(library, `${meta.appliedId}.json`);
+      if (exists(activePath) && fs.lstatSync(activePath).isFile() && !fs.lstatSync(activePath).isSymbolicLink()) {
+        try {
+          const activeProfile = JSON.parse(fs.readFileSync(activePath, 'utf8').replace(/^\uFEFF/, ''));
+          if (isObject(activeProfile)) {
+            for (const option of ['coworkEgressAllowedHosts', 'disableDeploymentModeChooser']) {
+              if (option in activeProfile) inheritedOptions[option] = activeProfile[option];
+            }
+          }
+        } catch { /* Preserve the old entry and proceed with safe gateway defaults. */ }
+      }
+    }
+    managed = { id: crypto.randomUUID(), name: managedName };
+    meta.entries.push(managed);
+  }
+
+  const profilePath = path.join(library, `${managed.id}.json`);
+  if (exists(profilePath) && (!fs.lstatSync(profilePath).isFile() || fs.lstatSync(profilePath).isSymbolicLink())) {
+    throw new Error('Claude Desktop gateway profile must be a regular file.');
+  }
+  let profile = inheritedOptions;
+  if (exists(profilePath)) {
+    try { profile = JSON.parse(fs.readFileSync(profilePath, 'utf8').replace(/^\uFEFF/, '')); }
+    catch { throw new Error('Invalid CUMOB gateway profile; existing settings were not changed.'); }
+    if (!isObject(profile)) throw new Error('Invalid CUMOB gateway profile; existing settings were not changed.');
+  }
+  Object.assign(profile, {
+    inferenceProvider: 'gateway',
+    inferenceGatewayBaseUrl: baseUrl.replace(/\/v1\/?$/, ''),
+    inferenceGatewayApiKey: key,
+    inferenceGatewayAuthScheme: 'bearer',
+  });
+  meta.appliedId = managed.id;
+
+  // Write the profile before the metadata pointer. The pointer is the commit
+  // point that makes Claude Desktop use this entry; all overwritten files are
+  // backed up by writePrivateJson with owner-only permissions.
+  const profileBackup = writePrivateJson(profilePath, profile);
+  let metaBackup = '';
+  try { metaBackup = writePrivateJson(metaPath, meta); }
+  catch (error) {
+    if (profileBackup) fs.renameSync(profileBackup, profilePath);
+    else fs.rmSync(profilePath, { force: true });
+    throw error;
+  }
+  return { configured: true, library, profilePath, metaPath, profileBackup, metaBackup };
 }
 
 function verifyMcp(entry, cwd) {
@@ -160,6 +262,16 @@ async function installDesktop() {
     committed = true;
     console.log(`Claude Desktop MCP: ${configPath}`);
     if (backup) console.log(`Claude Desktop backup: ${backup}`);
+    const chat = configureDesktopChatGateway(configPath, config, thirdPartyConfigDirectory, baseUrl, key);
+    if (!chat.configured) {
+      console.error(`Claude Desktop chat gateway: not changed (${chat.reason})`);
+      console.error('The media MCP was installed, but chat routing was not changed. Select the Claude Desktop profile that supports third-party inference or set CLAUDE_DESKTOP_CHAT_CONFIG_DIR to its application data directory.');
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`Claude Desktop chat gateway: CUMOB profile activated (${chat.profilePath})`);
+    if (chat.profileBackup) console.log(`Previous Claude Desktop chat profile backup: ${chat.profileBackup}`);
+    if (chat.metaBackup) console.log(`Previous Claude Desktop profile index backup: ${chat.metaBackup}`);
     console.log('Restart Claude Desktop to load the media tools.');
   } finally { if (!committed) fs.rmSync(release, { recursive: true, force: true }); }
 }

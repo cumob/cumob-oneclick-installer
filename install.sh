@@ -4,14 +4,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PAYLOAD_DIR="$SCRIPT_DIR/payload"
-DEFAULT_INSTALLER_ARCHIVE_URL="https://github.com/66964432/cumob-oneclick-installer/archive/refs/heads/main.zip"
-DEFAULT_SKILL_ARCHIVE_URL="https://github.com/66964432/cumob-media-generation/archive/refs/heads/main.zip"
-DEFAULT_PREPARE_MJS_URL="https://raw.githubusercontent.com/66964432/cumob-oneclick-installer/main/scripts/prepare-codex.mjs"
-DEFAULT_PREPARE_PY_URL="https://raw.githubusercontent.com/66964432/cumob-oneclick-installer/main/scripts/prepare_codex.py"
-DEFAULT_TEMPLATE_URL="https://raw.githubusercontent.com/66964432/cumob-oneclick-installer/main/payload/cumob-config.template.toml"
-DEFAULT_MERGE_AWK_URL="https://raw.githubusercontent.com/66964432/cumob-oneclick-installer/main/scripts/merge-config.awk"
-DEFAULT_MERGE_AUTH_MJS_URL="https://raw.githubusercontent.com/66964432/cumob-oneclick-installer/main/scripts/merge-auth.mjs"
-DEFAULT_MERGE_AUTH_PY_URL="https://raw.githubusercontent.com/66964432/cumob-oneclick-installer/main/scripts/merge_auth.py"
+DEFAULT_INSTALLER_ARCHIVE_URL="https://github.com/cumob/cumob-oneclick-installer/archive/refs/heads/main.zip"
+DEFAULT_SKILL_ARCHIVE_URL="https://github.com/cumob/cumob-media-generation/archive/refs/heads/main.zip"
+DEFAULT_PREPARE_MJS_URL="https://raw.githubusercontent.com/cumob/cumob-oneclick-installer/main/scripts/prepare-codex.mjs"
+DEFAULT_PREPARE_PY_URL="https://raw.githubusercontent.com/cumob/cumob-oneclick-installer/main/scripts/prepare_codex.py"
+DEFAULT_TEMPLATE_URL="https://raw.githubusercontent.com/cumob/cumob-oneclick-installer/main/payload/cumob-config.template.toml"
+DEFAULT_MERGE_AWK_URL="https://raw.githubusercontent.com/cumob/cumob-oneclick-installer/main/scripts/merge-config.awk"
+DEFAULT_MERGE_AUTH_MJS_URL="https://raw.githubusercontent.com/cumob/cumob-oneclick-installer/main/scripts/merge-auth.mjs"
+DEFAULT_MERGE_AUTH_PY_URL="https://raw.githubusercontent.com/cumob/cumob-oneclick-installer/main/scripts/merge_auth.py"
 
 DRY_RUN=0
 NO_PROMPT=0
@@ -117,7 +117,7 @@ select_platform() {
   echo ""
   echo "  1) OpenAI Codex"
   echo "  2) Claude Code"
-  echo "  3) Claude Desktop (media MCP)"
+  echo "  3) Claude Desktop (CUMOB chat gateway + media MCP)"
   echo "  4) Antigravity"
   echo "  5) Install all detected clients"
   echo "  q) Quit"
@@ -262,7 +262,8 @@ usage() {
     "  CODEX_HOME                  Override the Codex home directory (default: ~/.codex)." \
     "  CLAUDE_HOME                 Override the Claude Code home directory (default: ~/.claude)." \
     "  ANTIGRAVITY_CONFIG_PATH     Override ~/.gemini/config/config.json." \
-    "  CLAUDE_DESKTOP_CONFIG_PATH  Select a Claude Desktop config explicitly." \
+    "  CLAUDE_DESKTOP_CONFIG_PATH  Select a Claude Desktop MCP config explicitly." \
+    "  CLAUDE_DESKTOP_CHAT_CONFIG_DIR Override the Claude Desktop app-data directory for its chat gateway config." \
     "  CUMOB_INSTALL_API_KEY       Set the API key without a command-line argument." \
     "  CUMOB_SKILL_URL             Override the GitHub Skill archive URL." \
     "  CUMOB_SKILL_ARCHIVE         Local Skill zip path, or Skill archive URL." \
@@ -274,8 +275,8 @@ usage() {
     "" \
     "Supported platforms:" \
     "  - OpenAI Codex   (config.toml + auth.json in CODEX_HOME)" \
-    "  - Claude Code    (settings.json in CLAUDE_HOME, skill symlink, /cumob-media command)" \
-    "  - Claude Desktop (media MCP only)" \
+    "  - Claude Code    (CUMOB chat gateway + media Skill and /cumob-media command)" \
+    "  - Claude Desktop (CUMOB chat gateway + media MCP)" \
     "  - Antigravity    (Gemini gateway, default chat model, and media Skill)"
 }
 
@@ -437,6 +438,7 @@ configure_claude_code() {
     CUMOB_INSTALL_API_KEY="$api_key" python3 - "$settings_file" "$cumob_base_url" <<'PYEOF'
 import json, os, sys, tempfile
 from pathlib import Path
+from datetime import datetime
 
 file = Path(sys.argv[1])
 try:
@@ -446,14 +448,26 @@ try:
     if not isinstance(data, dict) or not isinstance(data.get("env", {}), dict):
         raise ValueError()
     env = data.setdefault("env", {})
-    key = os.environ.get("CUMOB_INSTALL_API_KEY")
+    key = os.environ.get("CUMOB_INSTALL_API_KEY") or env.get("CUMOB_API_KEY", "")
     if key:
-        env.update(CUMOB_API_KEY=key, OPENAI_API_KEY=key)
-    env.update(CUMOB_BASE_URL=sys.argv[2], OPENAI_BASE_URL=sys.argv[2])
+        env["CUMOB_API_KEY"] = key
+        # Claude Code sends this as Authorization: Bearer <key>. CUMOB also
+        # accepts x-api-key, but do not configure two competing auth sources.
+        env["ANTHROPIC_AUTH_TOKEN"] = key
+        env.pop("ANTHROPIC_API_KEY", None)
+    base_url = sys.argv[2][:-3] if sys.argv[2].endswith("/v1") else sys.argv[2]
+    env.update(ANTHROPIC_BASE_URL=base_url, CUMOB_BASE_URL=sys.argv[2])
 except (ValueError, OSError):
     sys.exit("Claude Code settings.json could not be read safely; no settings were changed.")
 temp = None
 try:
+    if file.exists():
+        backup_dir = file.parent / "backups"
+        backup_dir.mkdir(mode=0o700, exist_ok=True)
+        backup_dir.chmod(0o700)
+        backup = backup_dir / ("settings.json.cumob-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".bak")
+        backup.write_bytes(file.read_bytes())
+        backup.chmod(0o600)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=file.parent, delete=False) as f:
         temp = f.name
         json.dump(data, f, indent=2, ensure_ascii=False)
@@ -468,7 +482,7 @@ PYEOF
 const fs = require("node:fs");
 const [,, file, baseUrl] = process.argv;
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-const key = process.env.CUMOB_INSTALL_API_KEY;
+const keyFromInput = process.env.CUMOB_INSTALL_API_KEY;
 const temp = file + ".cumob-" + process.pid + ".tmp";
 try {
   let data = {};
@@ -478,8 +492,24 @@ try {
   } catch (error) { if (error.code !== "ENOENT") throw error; }
   if (!object(data) || ("env" in data && !object(data.env))) throw new Error();
   data.env ??= {};
-  if (key) Object.assign(data.env, { CUMOB_API_KEY: key, OPENAI_API_KEY: key });
-  Object.assign(data.env, { CUMOB_BASE_URL: baseUrl, OPENAI_BASE_URL: baseUrl });
+  const key = keyFromInput || data.env.CUMOB_API_KEY;
+  if (key) {
+    data.env.CUMOB_API_KEY = key;
+    // Claude Code sends this as Authorization: Bearer <key>. CUMOB also
+    // accepts x-api-key, but do not configure two competing auth sources.
+    data.env.ANTHROPIC_AUTH_TOKEN = key;
+    delete data.env.ANTHROPIC_API_KEY;
+  }
+  data.env.ANTHROPIC_BASE_URL = baseUrl.replace(/\/v1\/?$/, "");
+  data.env.CUMOB_BASE_URL = baseUrl;
+  if (fs.existsSync(file)) {
+    const backupDir = require("node:path").join(require("node:path").dirname(file), "backups");
+    fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(backupDir, 0o700);
+    const backup = require("node:path").join(backupDir, `settings.json.cumob-${new Date().toISOString().replace(/[:.]/g, "-")}.bak`);
+    fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(backup, 0o600);
+  }
   fs.writeFileSync(temp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" });
   try { fs.renameSync(temp, file); }
   finally { fs.rmSync(temp, { force: true }); }
@@ -492,7 +522,7 @@ NODEEOF
     err_msg "Cannot update Claude Code settings: neither python3 nor node found."
     return 1
   fi
-  ok "Claude Code settings.json configured: $settings_file"
+  ok "Claude Code chat and media settings configured: $settings_file"
 }
 
 # ── Install skill into Claude Code ───────────────────────────
@@ -602,24 +632,17 @@ desktop_config_base() {
 }
 
 resolve_desktop_config() {
-  local base standard third_party choice
+  local base standard third_party
   if [ -n "${CLAUDE_DESKTOP_CONFIG_PATH:-}" ]; then printf '%s\n' "$CLAUDE_DESKTOP_CONFIG_PATH"; return; fi
   base="$(desktop_config_base)"
   standard="$base/Claude/claude_desktop_config.json"
   third_party="$base/Claude-3p/claude_desktop_config.json"
-  if { [ -f "$standard" ] && [ -f "$third_party" ]; } ||
-     { [ ! -f "$standard" ] && [ ! -f "$third_party" ] && [ -d "${standard%/*}" ] && [ -d "${third_party%/*}" ]; }; then
-    if [ "$NO_PROMPT" -eq 1 ] || [ ! -t 0 ]; then
-      err_msg 'Both Claude Desktop variants exist. Set CLAUDE_DESKTOP_CONFIG_PATH to select one.'
-      return 1
-    fi
-    printf '%s\n' 'Choose Claude Desktop: 1) Claude  2) Claude-3p' >&2
-    IFS= read -r choice
-    case "$choice" in
-      1) printf '%s\n' "$standard" ;;
-      2) printf '%s\n' "$third_party" ;;
-      *) err_msg 'No Claude Desktop configuration selected.'; return 1 ;;
-    esac
+  if [ -f "$third_party" ]; then
+    # Both data directories may exist for one Claude Desktop install. Prefer
+    # the gateway-capable profile instead of presenting it as another client.
+    printf '%s\n' "$third_party"
+  elif [ ! -f "$standard" ] && [ ! -f "$third_party" ] && [ -d "${standard%/*}" ] && [ -d "${third_party%/*}" ]; then
+    printf '%s\n' "$standard"
   elif [ -f "$third_party" ] || { [ ! -f "$standard" ] && [ -d "${third_party%/*}" ] && [ ! -d "${standard%/*}" ]; }; then
     printf '%s\n' "$third_party"
   else
@@ -664,7 +687,8 @@ install_all_detected() {
     esac
     selected=1
     if CUMOB_INSTALL_API_KEY="${api_key:-}" CUMOB_BASE_URL="${shared_url:-${CUMOB_BASE_URL:-}}" \
-        CLAUDE_DESKTOP_CONFIG_PATH="$desktop_override" bash "$SCRIPT_DIR/install.sh" --no-prompt --target "$target" ${flags[@]+"${flags[@]}"}; then
+        CLAUDE_DESKTOP_CONFIG_PATH="$desktop_override" CLAUDE_DESKTOP_CHAT_CONFIG_DIR="${CLAUDE_DESKTOP_CHAT_CONFIG_DIR:-}" \
+        bash "$SCRIPT_DIR/install.sh" --no-prompt --target "$target" ${flags[@]+"${flags[@]}"}; then
       if [ "$DRY_RUN" -eq 1 ]; then summary+=("$target: planned"); else summary+=("$target: configured"); fi
     else
       status=1; summary+=("$target: failed")
@@ -700,7 +724,9 @@ done
 
 if [ "$DRY_RUN" -eq 1 ]; then
   if $DESKTOP_SELECTED; then
-    printf '%s\n' 'Claude Desktop: media MCP only.' "Claude Desktop config: ${CLAUDE_DESKTOP_CONFIG_PATH:-$(desktop_config_base)/{Claude,Claude-3p}/claude_desktop_config.json}"
+    printf '%s\n' 'Claude Desktop: CUMOB chat gateway plus media MCP.' \
+      "Claude Desktop MCP config: ${CLAUDE_DESKTOP_CONFIG_PATH:-$(desktop_config_base)/Claude/claude_desktop_config.json}" \
+      "Claude Desktop chat configLibrary: ${CLAUDE_DESKTOP_CHAT_CONFIG_DIR:-auto-detected from the active Desktop profile}"
   fi
   if $ANTIGRAVITY_SELECTED; then
     printf '%s\n' 'Antigravity: Gemini gateway and media Skill.' \
@@ -708,7 +734,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
       'Antigravity remote model discovery: /v1beta/models (authenticated CUMOB HTTPS endpoint)'
   fi
   if $CLAUDE_SELECTED; then
-    printf '%s\n' "Claude Code settings target: $CLAUDE_HOME/settings.json" 'Claude Code: media Skill and /cumob-media command.'
+    printf '%s\n' "Claude Code settings target: $CLAUDE_HOME/settings.json" 'Claude Code: CUMOB chat gateway, media Skill, and /cumob-media command.'
   fi
   if ! $CODEX_SELECTED; then
     printf '%s\n' 'Dry run only; no files will be changed.' "Selected platforms: ${TARGETS[*]}"
@@ -802,7 +828,7 @@ fi
 if $DESKTOP_SELECTED; then
   desktop_config="$(resolve_desktop_config)"
   CUMOB_MEDIA_INSTALL_URL="$cumob_base_url" CUMOB_INSTALL_API_KEY="$api_key" \
-    node "$SCRIPT_DIR/scripts/install-client-media.mjs" claude-desktop "$SKILL_SOURCE" "$desktop_config"
+    node "$SCRIPT_DIR/scripts/install-client-media.mjs" claude-desktop "$SKILL_SOURCE" "$desktop_config" "${CLAUDE_DESKTOP_CHAT_CONFIG_DIR:-}"
   if ! $CODEX_SELECTED && ! $CLAUDE_SELECTED; then exit 0; fi
 fi
 

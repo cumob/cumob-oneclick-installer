@@ -13,9 +13,18 @@ function Install-ClaudeCodeMedia {
     if ($settings -isnot [PSCustomObject]) { throw 'Claude Code settings.json must be a JSON object.' }
     if ($null -eq $settings.PSObject.Properties['env']) { Set-AntigravityProperty $settings 'env' ([PSCustomObject]@{}) }
     if ((Get-AntigravityProperty $settings 'env') -isnot [PSCustomObject]) { throw 'Claude Code settings.json env must be a JSON object.' }
-    foreach ($name in @('CUMOB_BASE_URL', 'OPENAI_BASE_URL')) { Set-AntigravityProperty $settings.env $name $BaseUrl }
-    if ($ApiKey) {
-        foreach ($name in @('CUMOB_API_KEY', 'OPENAI_API_KEY')) { Set-AntigravityProperty $settings.env $name $ApiKey }
+    $chatBaseUrl = Get-AntigravityOrigin $BaseUrl
+    if (-not $chatBaseUrl) { throw 'Claude Code requires a supported CUMOB HTTPS endpoint.' }
+    $chatKey = if ($ApiKey) { $ApiKey } else { [string](Get-AntigravityProperty $settings.env 'CUMOB_API_KEY') }
+    Set-AntigravityProperty $settings.env 'ANTHROPIC_BASE_URL' $chatBaseUrl
+    Set-AntigravityProperty $settings.env 'CUMOB_BASE_URL' $BaseUrl
+    if ($chatKey) {
+        Set-AntigravityProperty $settings.env 'CUMOB_API_KEY' $chatKey
+        # Claude Code maps this to Authorization: Bearer. CUMOB also accepts
+        # x-api-key, but configure one auth scheme to avoid ambiguous credentials.
+        Set-AntigravityProperty $settings.env 'ANTHROPIC_AUTH_TOKEN' $chatKey
+        $otherCredential = $settings.env.PSObject.Properties['ANTHROPIC_API_KEY']
+        if ($null -ne $otherCredential) { $settings.env.PSObject.Properties.Remove('ANTHROPIC_API_KEY') }
     }
     $bytes = $utf8.GetBytes((ConvertTo-Json -InputObject $settings -Depth 100 -WarningAction Stop) + "`n")
     $skills = Join-Path $ClaudeHome 'skills'

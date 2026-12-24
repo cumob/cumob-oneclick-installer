@@ -320,21 +320,110 @@ bash "$ROOT_DIR/install.sh" --no-prompt --target codex --target claude-code --ta
 grep -Fq '"wireProtocol": "genai"' "$ANTIGRAVITY_CONFIG_PATH"
 grep -Fq '"defaultModelId": "gemini-4-argon"' "$ANTIGRAVITY_CONFIG_PATH"
 test -f "$CODEX_HOME/config.toml" && test -f "$CLAUDE_HOME/settings.json"
-export CLAUDE_DESKTOP_CONFIG_PATH="$TEST_ROOT/desktop/claude_desktop_config.json"
+export CLAUDE_DESKTOP_CONFIG_PATH="$TEST_ROOT/desktop-3p/claude_desktop_config.json"
+export CLAUDE_DESKTOP_CHAT_CONFIG_DIR="$TEST_ROOT/desktop-3p"
 mkdir -p "${CLAUDE_DESKTOP_CONFIG_PATH%/*}"
-printf '%s\n' '{"mcpServers":{"other":{"command":"keep-me"}},"extra":true}' > "$CLAUDE_DESKTOP_CONFIG_PATH"
+printf '%s\n' '{"mcpServers":{"other":{"command":"keep-me"}},"deploymentMode":"3p","extra":true}' > "$CLAUDE_DESKTOP_CONFIG_PATH"
+mkdir -p "$CLAUDE_DESKTOP_CHAT_CONFIG_DIR/configLibrary"
+printf '%s\n' '{"inferenceProvider":"gateway","inferenceGatewayBaseUrl":"https://old.example","inferenceGatewayApiKey":"old-profile-key","inferenceGatewayAuthScheme":"bearer"}' > "$CLAUDE_DESKTOP_CHAT_CONFIG_DIR/configLibrary/user-profile.json"
+printf '%s\n' '{"appliedId":"user-profile","entries":[{"id":"user-profile","name":"Keep existing profile"}]}' > "$CLAUDE_DESKTOP_CHAT_CONFIG_DIR/configLibrary/_meta.json"
 bash "$ROOT_DIR/install.sh" --no-prompt --all >"$TEST_ROOT/all.log"
 for target in codex claude-code claude-desktop antigravity; do grep -Fq "$target: configured" "$TEST_ROOT/all.log"; done
 node - "$CLAUDE_DESKTOP_CONFIG_PATH" <<'NODE'
 const fs = require('fs');
+const path = require('path');
 const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const server = config.mcpServers['cumob-media'];
 if (!config.extra || config.mcpServers.other.command !== 'keep-me' || !fs.existsSync(server.args[0]) ||
     server.env.CUMOB_API_KEY !== process.env.CUMOB_INSTALL_API_KEY) throw new Error('Invalid Claude Desktop MCP registration');
+const claudeHome = process.env.CLAUDE_HOME;
+const claude = JSON.parse(fs.readFileSync(path.join(claudeHome, 'settings.json'), 'utf8'));
+if (claude.env.ANTHROPIC_BASE_URL !== 'https://api.cumob.com' ||
+    claude.env.ANTHROPIC_AUTH_TOKEN !== process.env.CUMOB_INSTALL_API_KEY ||
+    claude.env.CUMOB_API_KEY !== process.env.CUMOB_INSTALL_API_KEY ||
+    claude.env.CUMOB_BASE_URL !== 'https://api.cumob.com/v1' ||
+    'ANTHROPIC_API_KEY' in claude.env || 'OPENAI_API_KEY' in claude.env || 'OPENAI_BASE_URL' in claude.env) {
+  throw new Error('Claude Code chat and media credentials were not configured independently');
+}
+const library = path.join(process.env.CLAUDE_DESKTOP_CHAT_CONFIG_DIR, 'configLibrary');
+const metadata = JSON.parse(fs.readFileSync(path.join(library, '_meta.json'), 'utf8'));
+const profileEntry = metadata.entries.find((entry) => entry.name === 'CUMOB (managed by CUMOB installer)');
+const chatProfilePath = path.join(library, `${profileEntry.id}.json`);
+const desktopChat = JSON.parse(fs.readFileSync(chatProfilePath, 'utf8'));
+const kept = JSON.parse(fs.readFileSync(path.join(library, 'user-profile.json'), 'utf8'));
+if (metadata.appliedId !== profileEntry.id || metadata.entries.length !== 2 ||
+    desktopChat.inferenceProvider !== 'gateway' || desktopChat.inferenceGatewayBaseUrl !== 'https://api.cumob.com' ||
+    desktopChat.inferenceGatewayApiKey !== process.env.CUMOB_INSTALL_API_KEY ||
+    desktopChat.inferenceGatewayAuthScheme !== 'bearer' || kept.inferenceGatewayBaseUrl !== 'https://old.example' ||
+    (fs.statSync(chatProfilePath).mode & 0o777) !== 0o600 || (fs.statSync(path.join(library, '_meta.json')).mode & 0o777) !== 0o600) {
+  throw new Error('Claude Desktop gateway config was not activated, private, or preserved existing profiles');
+}
 NODE
+
+# Re-running updates the installer-managed profile in place, activates the
+# latest key, preserves unrelated profiles, and makes restricted backups.
+CUMOB_MEDIA_INSTALL_URL='https://api.cumob.cn/v1' CUMOB_INSTALL_API_KEY='test-key-rotated' \
+  node "$ROOT_DIR/scripts/install-client-media.mjs" claude-desktop "$TEST_ROOT/all-skill" \
+  "$CLAUDE_DESKTOP_CONFIG_PATH" "$CLAUDE_DESKTOP_CHAT_CONFIG_DIR" >"$TEST_ROOT/desktop-repeat.log"
+node - "$CLAUDE_DESKTOP_CHAT_CONFIG_DIR" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const library = path.join(process.argv[2], 'configLibrary');
+const metadata = JSON.parse(fs.readFileSync(path.join(library, '_meta.json'), 'utf8'));
+const matches = metadata.entries.filter((entry) => entry.name === 'CUMOB (managed by CUMOB installer)');
+const profile = JSON.parse(fs.readFileSync(path.join(library, `${matches[0].id}.json`), 'utf8'));
+if (matches.length !== 1 || metadata.entries.length !== 2 || metadata.appliedId !== matches[0].id ||
+    profile.inferenceGatewayApiKey !== 'test-key-rotated' ||
+    !fs.readdirSync(library).some((name) => name.includes('.cumob-backup-'))) {
+  throw new Error('Claude Desktop repeat install did not update, preserve, or back up its gateway profile');
+}
+NODE
+
+# A blank key reuses the prior CUMOB media credential for Claude chat, without
+# repurposing unrelated OpenAI-compatible variables.
+EXISTING_CLAUDE_HOME="$TEST_ROOT/claude-existing"
+mkdir -p "$EXISTING_CLAUDE_HOME"
+printf '%s\n' '{"env":{"CUMOB_API_KEY":"existing-cumob-key","OPENAI_API_KEY":"preserve-openai-key","OPENAI_BASE_URL":"https://other.example/v1"}}' > "$EXISTING_CLAUDE_HOME/settings.json"
+CUMOB_INSTALL_API_KEY='' CUMOB_BASE_URL='https://api.cumob.cn/v1' CLAUDE_HOME="$EXISTING_CLAUDE_HOME" bash "$ROOT_DIR/install.sh" --no-prompt --target claude-code >/dev/null
+node - "$EXISTING_CLAUDE_HOME/settings.json" <<'NODE'
+const fs = require('fs');
+const settings = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+if (settings.env.ANTHROPIC_AUTH_TOKEN !== 'existing-cumob-key' ||
+    settings.env.ANTHROPIC_BASE_URL !== 'https://api.cumob.cn' ||
+    settings.env.CUMOB_BASE_URL !== 'https://api.cumob.cn/v1' ||
+    settings.env.OPENAI_API_KEY !== 'preserve-openai-key' ||
+    settings.env.OPENAI_BASE_URL !== 'https://other.example/v1' ||
+    (fs.statSync(process.argv[2]).mode & 0o777) !== 0o600) throw new Error('Claude Code did not reuse the CUMOB credential safely');
+NODE
+# A regular Claude Desktop profile must not be reported as chat-routed. Its
+# media MCP may still install, but the unsupported chat config stays untouched.
+unset CLAUDE_DESKTOP_CHAT_CONFIG_DIR
+UNSUPPORTED_DESKTOP="$TEST_ROOT/desktop-standard/claude_desktop_config.json"
+mkdir -p "${UNSUPPORTED_DESKTOP%/*}"
+printf '%s\n' '{"mcpServers":{"other":{"command":"keep-me"}}}' > "$UNSUPPORTED_DESKTOP"
+if CLAUDE_DESKTOP_CONFIG_PATH="$UNSUPPORTED_DESKTOP" CUMOB_INSTALL_API_KEY='test-key-standard' \
+    CUMOB_BASE_URL='https://api.cumob.com/v1' CUMOB_SKILL_SOURCE_DIR="$TEST_ROOT/all-skill" \
+    bash "$ROOT_DIR/install.sh" --no-prompt --target claude-desktop >"$TEST_ROOT/desktop-standard.log" 2>&1; then
+  echo 'Standard Claude Desktop was incorrectly reported as chat-routed.' >&2
+  exit 1
+fi
+grep -Fq 'Claude Desktop chat gateway: not changed' "$TEST_ROOT/desktop-standard.log"
+node - "$UNSUPPORTED_DESKTOP" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const configPath = process.argv[2];
+const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+if (!config.mcpServers['cumob-media'] || config.mcpServers.other.command !== 'keep-me' ||
+    fs.existsSync(path.join(path.dirname(configPath), 'configLibrary'))) {
+  throw new Error('Standard Claude Desktop media setup modified or claimed chat gateway settings');
+}
+NODE
+export CLAUDE_DESKTOP_CHAT_CONFIG_DIR="$TEST_ROOT/desktop-3p"
+
 printf '%s' 'invalid JSON' > "$CLAUDE_DESKTOP_CONFIG_PATH"
 if bash "$ROOT_DIR/install.sh" --no-prompt --all >"$TEST_ROOT/all-failure.log" 2>&1; then exit 1; fi
 grep -Fq 'claude-desktop: failed' "$TEST_ROOT/all-failure.log"
 grep -Fq 'antigravity: configured' "$TEST_ROOT/all-failure.log"
+unset CLAUDE_DESKTOP_CHAT_CONFIG_DIR
 
 printf '%s\n' "macOS/Linux installer integration test passed."

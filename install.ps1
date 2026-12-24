@@ -11,11 +11,11 @@ Set-StrictMode -Version 2.0
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $payloadDir = Join-Path $scriptDir "payload"
-$defaultInstallerArchiveUrl = "https://github.com/66964432/cumob-oneclick-installer/archive/refs/heads/main.zip"
-$defaultSkillArchiveUrl = "https://github.com/66964432/cumob-media-generation/archive/refs/heads/main.zip"
-$defaultTemplateUrl = "https://raw.githubusercontent.com/66964432/cumob-oneclick-installer/main/payload/cumob-config.template.toml"
-$defaultPowerShellFallbackUrl = "https://raw.githubusercontent.com/66964432/cumob-oneclick-installer/main/payload/generate-image.ps1"
-$defaultWindowsImageLauncherUrl = "https://raw.githubusercontent.com/66964432/cumob-oneclick-installer/main/payload/generate-image-windows.cmd"
+$defaultInstallerArchiveUrl = "https://github.com/cumob/cumob-oneclick-installer/archive/refs/heads/main.zip"
+$defaultSkillArchiveUrl = "https://github.com/cumob/cumob-media-generation/archive/refs/heads/main.zip"
+$defaultTemplateUrl = "https://raw.githubusercontent.com/cumob/cumob-oneclick-installer/main/payload/cumob-config.template.toml"
+$defaultPowerShellFallbackUrl = "https://raw.githubusercontent.com/cumob/cumob-oneclick-installer/main/payload/generate-image.ps1"
+$defaultWindowsImageLauncherUrl = "https://raw.githubusercontent.com/cumob/cumob-oneclick-installer/main/payload/generate-image-windows.cmd"
 
 function Download-File {
     param(
@@ -785,13 +785,20 @@ function Resolve-ClaudeDesktopConfig {
     if ($active.Count -eq 0) { $active = @($paths | Where-Object { Test-Path -LiteralPath (Split-Path $_ -Parent) -PathType Container }) }
     if ($active.Count -eq 0) { return $paths[0] }
     if ($active.Count -eq 1) { return $active[0] }
-    if (-not $Interactive) { throw 'Multiple Claude Desktop configs exist. Set CLAUDE_DESKTOP_CONFIG_PATH to choose one.' }
-    for ($n = 0; $n -lt $active.Count; $n++) { Write-Host "  $($n + 1)) $($active[$n])" }
-    $index = 0
-    if (-not [int]::TryParse((Read-Host 'Choose the Claude Desktop configuration'), [ref]$index) -or $index -lt 1 -or $index -gt $active.Count) {
-        throw 'No Claude Desktop configuration selected.'
+    # Both profiles can exist for one Claude Desktop install. Prefer the
+    # third-party data directory or a config declaring that gateway mode.
+    foreach ($candidate in $active) {
+        if ((Split-Path (Split-Path $candidate -Parent) -Leaf) -ieq 'Claude-3p' -and
+            (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
     }
-    return $active[$index - 1]
+    foreach ($candidate in $active) {
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        try {
+            $settings = [IO.File]::ReadAllText($candidate) | ConvertFrom-Json
+            if ($settings.deploymentMode -eq '3p') { return $candidate }
+        } catch { }
+    }
+    return $active[0]
 }
 
 function Get-ClientMediaNode {
@@ -806,13 +813,15 @@ function Get-ClientMediaNode {
 }
 
 function Invoke-ClientMediaInstall {
-    param([string]$NodePath, [string]$Client, [string]$SkillSource, [string]$Destination, [string]$BaseUrl, [string]$ApiKey)
+    param([string]$NodePath, [string]$Client, [string]$SkillSource, [string]$Destination, [string]$BaseUrl, [string]$ApiKey, [string]$ChatConfigDir = '')
     $savedKey = $env:CUMOB_INSTALL_API_KEY
     $savedUrl = $env:CUMOB_MEDIA_INSTALL_URL
     try {
         $env:CUMOB_INSTALL_API_KEY = $ApiKey
         $env:CUMOB_MEDIA_INSTALL_URL = $BaseUrl
-        & $NodePath (Join-Path $scriptDir 'scripts/install-client-media.mjs') $Client $SkillSource $Destination
+        $arguments = @((Join-Path $scriptDir 'scripts/install-client-media.mjs'), $Client, $SkillSource, $Destination)
+        if ($ChatConfigDir) { $arguments += $ChatConfigDir }
+        & $NodePath @arguments
         if ($LASTEXITCODE -ne 0) { throw "Could not complete $Client media setup." }
     } finally {
         $env:CUMOB_INSTALL_API_KEY = $savedKey
@@ -826,7 +835,7 @@ if (-not $Target) {
     if ($interactive -and -not $DryRun) {
         Write-Host '  1) Codex (default)'
         Write-Host '  2) Claude Code'
-        Write-Host '  3) Claude Desktop (media MCP)'
+        Write-Host '  3) Claude Desktop (CUMOB chat gateway + media MCP)'
         Write-Host '  4) Antigravity'
         Write-Host '  5) Install all detected clients'
         Write-Host '  Q) Quit'
@@ -847,6 +856,7 @@ if (-not $Target) {
     }
 }
 $claudeHome = if ($env:CLAUDE_HOME) { $env:CLAUDE_HOME } else { Join-Path $HOME '.claude' }
+$claudeDesktopChatConfigDir = if ($env:CLAUDE_DESKTOP_CHAT_CONFIG_DIR) { $env:CLAUDE_DESKTOP_CHAT_CONFIG_DIR } else { '' }
 $antigravityConfigPath = if ($env:ANTIGRAVITY_CONFIG_PATH) { $env:ANTIGRAVITY_CONFIG_PATH }
     else { Join-Path $HOME '.gemini/config/config.json' }
 $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
@@ -915,7 +925,11 @@ if ($antigravitySelected) {
 }
 if ($DryRun -and -not $codexSelected) {
     if ($claudeCodeSelected) { Write-Host "Claude Code settings target: $(Join-Path $claudeHome 'settings.json')" }
-    if ($claudeDesktopSelected) { Write-Host "Claude Desktop candidate config paths: $(@(Get-ClaudeDesktopPaths) -join '; ')" }
+    if ($claudeDesktopSelected) {
+        Write-Host "Claude Desktop candidate MCP config paths: $(@(Get-ClaudeDesktopPaths) -join '; ')"
+        if ($claudeDesktopChatConfigDir) { Write-Host "Claude Desktop chat config root: $claudeDesktopChatConfigDir" }
+        else { Write-Host 'Claude Desktop chat config root: detected from the selected profile' }
+    }
     Write-Host 'Dry run only; no files will be changed.'
     return
 }
@@ -1039,7 +1053,7 @@ try {
     if ($claudeDesktopSelected) {
         $desktopConfig = Resolve-ClaudeDesktopConfig -Interactive:$interactive
         $mediaNode = Get-ClientMediaNode
-        Invoke-ClientMediaInstall $mediaNode 'claude-desktop' $skillSource $desktopConfig $cumobBaseUrl $apiKey
+        Invoke-ClientMediaInstall $mediaNode 'claude-desktop' $skillSource $desktopConfig $cumobBaseUrl $apiKey $claudeDesktopChatConfigDir
         return
     }
 

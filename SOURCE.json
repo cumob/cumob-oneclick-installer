@@ -1,7 +1,7 @@
 {
-  "installer_repository": "https://github.com/66964432/cumob-oneclick-installer",
+  "installer_repository": "https://github.com/cumob/cumob-oneclick-installer",
   "installer_branch": "main",
-  "skill_repository": "https://github.com/66964432/cumob-media-generation",
+  "skill_repository": "https://github.com/cumob/cumob-media-generation",
   "skill_branch": "main",
   "skill_version_policy": "install-time latest from main",
   "model_catalog_source": "selected CUMOB base_url + /codex/models",

@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-macOS 和 Windows 双击入口都支持 **Codex、Claude Code、Claude Desktop（媒体 MCP）、Antigravity**。Antigravity 使用 CUMOB 的 Gemini 网关直连，无需登录 Google 或运行 CC Switch。
+macOS 和 Windows 双击入口都支持 **Codex、Claude Code、Claude Desktop（聊天网关 + 媒体 MCP）、Antigravity**。Antigravity 使用 CUMOB 的 Gemini 网关直连，无需登录 Google 或运行 CC Switch。
 
 > 菜单可选一个客户端或「全部安装」。全部安装会跳过未检测到的客户端，只问一次 Key，并逐项报告结果。非交互默认行为不变：Bash 自动选择 Codex / Claude Code；Windows 默认 Codex。
 
@@ -12,13 +12,13 @@ macOS 和 Windows 双击入口都支持 **Codex、Claude Code、Claude Desktop�
 2. 写入 CUMOB provider 配置
 3. 配置 CUMOB 远端模型目录 `/v1/codex/models`
 4. 将 CUMOB API Key 合并进 Codex `auth.json`
-5. 可为 Antigravity 配置网关、默认对话模型和媒体 Skill，或为 Claude Desktop 注册媒体 MCP
+5. 配置 Antigravity 聊天网关，或为 Claude Desktop 配置 CUMOB 聊天网关并安装媒体 MCP
 
 ## 设计目标
 
 - **Codex：** 配置 CUMOB provider、模型目录、权限策略和 `auth.json`，并安装 Skill。
-- **Claude Code：** 配置 `settings.json` 中的 CUMOB / OpenAI-compatible 环境变量，安装 Skill，并创建 `/cumob-media` 命令。
-- **Claude Desktop：** 只注册生图/生视频 MCP 工具，不改聊天路由或登录方式。
+- **Claude Code：** 配置 Anthropic 兼容的 CUMOB 聊天网关，并安装媒体 Skill、创建 `/cumob-media` 命令。
+- **Claude Desktop：** 在支持第三方推理的 Claude Desktop 配置中启用 CUMOB 聊天网关，并注册生图/生视频 MCP 工具。它仍是 Claude Desktop，不是另一款客户端。
 - **Antigravity：** 配置 Gemini 网关和默认对话模型，并安装媒体 Skill；安装后由客户端读取 CUMOB 在线模型目录。
 - 用户只需要下载很小的安装入口，双击即可；安装时从 GitHub 拉取最新 Skill 和配置模板，并从 CUMOB 认证接口读取模型目录。安装完成后可以删除安装器本地副本。
 - 不打包真实 API Key。
@@ -26,18 +26,20 @@ macOS 和 Windows 双击入口都支持 **Codex、Claude Code、Claude Desktop�
 
 ## 仓库
 
-- 安装器：[`66964432/cumob-oneclick-installer`](https://github.com/66964432/cumob-oneclick-installer)
-- Skill：[`66964432/cumob-media-generation`](https://github.com/66964432/cumob-media-generation)
-- 最新发布页：https://github.com/66964432/cumob-oneclick-installer/releases/latest
+- 安装器：[`cumob/cumob-oneclick-installer`](https://github.com/cumob/cumob-oneclick-installer)
+- Skill：[`cumob/cumob-media-generation`](https://github.com/cumob/cumob-media-generation)
+- 最新发布页：https://github.com/cumob/cumob-oneclick-installer/releases/latest
 
 ## 客户端支持
 
 | 客户端 | 自动配置内容 | 默认目录 |
 | --- | --- | --- |
 | OpenAI Codex | CUMOB provider、模型目录、`config.toml`、`auth.json`、Skill | `~/.codex` |
-| Claude Code | `settings.json` 环境变量、Skill、`/cumob-media` 自定义命令 | `~/.claude` |
-| Claude Desktop | `cumob-media` MCP 工具 | macOS：`~/Library/Application Support/Claude/`；Windows：`%APPDATA%\Claude\` 或客户端包配置目录 |
+| Claude Code | CUMOB Anthropic 聊天网关、Skill、`/cumob-media` 命令 | `~/.claude` |
+| Claude Desktop | CUMOB 聊天网关配置、`cumob-media` MCP 工具 | MCP：macOS `~/Library/Application Support/Claude/` 或 `Claude-3p/`；Windows `%APPDATA%\Claude\` 或 `Claude-3p\`；聊天 profile 由客户端保存在 `configLibrary/` |
 | Antigravity | CUMOB `genai` 网关、API Key、默认对话模型、媒体 Skill | `~/.gemini/config/`（Windows：`%USERPROFILE%\.gemini\config\`） |
+
+> **Claude 配置目录别混淆：** Claude Code 的聊天设置是 `~/.claude/settings.json`；Claude Desktop 的媒体 MCP 则配置在 Desktop 自己的 `claude_desktop_config.json`。两者属于不同产品，Desktop MCP 文件不是 Claude Code 的设置文件。
 
 ### Codex
 
@@ -51,16 +53,18 @@ Codex 安装会写入或更新：
 
 Claude Code 安装会：
 
-- 合并或创建 `settings.json`，保留原有设置，并写入 `CUMOB_API_KEY`、`CUMOB_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_BASE_URL`；
+- 合并或创建 `settings.json`，保留其他设置，并写入 Claude Code 原生识别的 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`，以及媒体 Skill 使用的 `CUMOB_BASE_URL`、`CUMOB_API_KEY`；
 - 将 `cumob-media-generation` 安装到 `skills/cumob-media-generation/`；
 - 创建 `commands/cumob-media.md`，可在 Claude Code 中使用 `/cumob-media` 快速调用图片 / 视频 Skill；
 - macOS 检测到 `claude` CLI 时优先尝试插件安装，失败后复制 Skill；Windows 原生 PowerShell 直接复制，无需 Git Bash 或 WSL。
 
-> Claude Code 的 API Key 会写入 `settings.json` 的环境变量配置；请像保护其他本地密钥一样保护该文件。
+> Claude Code 的聊天和媒体共用同一把 CUMOB Key，但分别通过 Anthropic 与 `CUMOB_*` 环境变量交给对应客户端 / Skill。Key 会明文保存在 `settings.json`，安装器会在 `~/.claude/backups/` 保留受限权限的旧文件备份。
 
 ### Claude Desktop
 
-退出 Claude Desktop 后选择此项。安装器复用 `cumob-media-generation` 自带的 MCP 服务，需要 Node.js 18+ 和 npm。它会安装锁定依赖，验证 MCP 可用后备份原文件，仅合并 `claude_desktop_config.json` 的 `mcpServers.cumob-media`。如果同时检测到多个配置（例如 Claude 和 Claude-3p），请选择实际使用的配置，或通过 `CLAUDE_DESKTOP_CONFIG_PATH` 指定。重启后可调用生图/生视频工具；桌面端聊天和登录方式不变。
+退出 Claude Desktop 后选择此项。安装器复用 `cumob-media-generation` 自带的 MCP 服务，需要 Node.js 18+ 和 npm。它会安装锁定依赖、验证 MCP 后合并 `mcpServers.cumob-media`；如果当前 Claude Desktop 配置声明支持第三方推理模式，还会把 CUMOB profile 写入客户端的 `configLibrary/` 并设为当前聊天网关。已有其他 profile 会保留，替换的配置会先备份。安装器按第三方推理模式标记自动选择匹配的 Claude Desktop 配置；必要时可通过 `CLAUDE_DESKTOP_CONFIG_PATH` 指定 MCP 配置文件。
+
+**Claude Desktop 仍是同一个软件。** “第三方推理”只是它的一种网关接入模式，不是另一个客户端。安装器不会把 Claude Code 的 `~/.claude/settings.json` 当成 Desktop 配置，也不会默认生成一个需要用户再手动导入的聊天 JSON。若当前 Desktop 配置没有第三方推理模式，安装器会明确报告“媒体 MCP 已装、聊天网关未改”，不会谎称聊天已切到 CUMOB；先在该 Claude Desktop 中启用/选择第三方推理模式，再退出并重跑安装器。可用 `CLAUDE_DESKTOP_CHAT_CONFIG_DIR` 指定 Desktop 的应用数据目录（该目录下应有/将创建 `configLibrary/`）。聊天 profile 和 MCP 环境变量中都包含明文 API Key；macOS 文件权限限制为用户可读写，Windows 文件 ACL 限制为当前用户，请妥善保护备份。
 
 ### Antigravity
 
@@ -123,7 +127,7 @@ Claude Code 安装会：
 
 #### macOS
 
-1. 下载：[`install-macos.command`](https://github.com/66964432/cumob-oneclick-installer/releases/latest/download/install-macos.command)
+1. 下载：[`install-macos.command`](https://github.com/cumob/cumob-oneclick-installer/releases/latest/download/install-macos.command)
 2. 双击运行
 3. 如果系统提示“无法打开”，请：
    - 右键文件 → 选择“打开”
@@ -136,7 +140,7 @@ Claude Code 安装会：
 
 #### Windows
 
-1. 下载：[`install-windows.cmd`](https://github.com/66964432/cumob-oneclick-installer/releases/latest/download/install-windows.cmd)
+1. 下载：[`install-windows.cmd`](https://github.com/cumob/cumob-oneclick-installer/releases/latest/download/install-windows.cmd)
 2. 双击运行
 3. 如果 SmartScreen 拦截，选择“仍要运行”
 4. 按提示选择客户端或全部安装
@@ -167,7 +171,7 @@ Parallels 的 `\\Mac\...` 共享目录也可直接运行；启动器会临时映
 需要 Bash、curl 和 unzip。下面的命令复用 macOS 安装入口，Linux 尚未完成实机验证。
 
 ```bash
-curl -fsSL https://github.com/66964432/cumob-oneclick-installer/releases/latest/download/install-macos.command -o install-macos.command && bash install-macos.command
+curl -fsSL https://github.com/cumob/cumob-oneclick-installer/releases/latest/download/install-macos.command -o install-macos.command && bash install-macos.command
 ```
 
 #### Windows（CMD 和 PowerShell 通用）
@@ -175,7 +179,7 @@ curl -fsSL https://github.com/66964432/cumob-oneclick-installer/releases/latest/
 需要 `curl.exe` 和 Windows PowerShell 5.1。Windows 10 1803 及以上版本和 Windows 11 默认内置 `curl.exe`。请完整复制这一行，保留外层的 `cmd.exe /d /c` 和双引号，使下载和执行逻辑在 CMD 中处理。
 
 ```cmd
-cmd.exe /d /c "curl.exe -fL https://github.com/66964432/cumob-oneclick-installer/releases/latest/download/install-windows.cmd -o install-windows.cmd && .\install-windows.cmd"
+cmd.exe /d /c "curl.exe -fL https://github.com/cumob/cumob-oneclick-installer/releases/latest/download/install-windows.cmd -o install-windows.cmd && .\install-windows.cmd"
 ```
 
 `&&` 确保下载失败时不会运行安装入口。这两种命令均复用现有安装器，不改变配置流程。Windows 通用命令尚未在本次修改中进行实机验证。
@@ -184,12 +188,12 @@ cmd.exe /d /c "curl.exe -fL https://github.com/66964432/cumob-oneclick-installer
 
 此方式需要提前安装 Git。先运行 `git --version` 检查是否可用。若未安装，请从 [Git 官网](https://git-scm.com/downloads) 选择对应系统下载安装，然后重新打开终端再检查。
 
-不希望安装 Git 的用户可以选择上方的双击安装或免 Git 命令行安装，也可以从 [GitHub 下载源码 ZIP](https://github.com/66964432/cumob-oneclick-installer/archive/refs/heads/main.zip)，解压后进入目录，运行对应平台的安装脚本。
+不希望安装 Git 的用户可以选择上方的双击安装或免 Git 命令行安装，也可以从 [GitHub 下载源码 ZIP](https://github.com/cumob/cumob-oneclick-installer/archive/refs/heads/main.zip)，解压后进入目录，运行对应平台的安装脚本。
 
 macOS / Linux：
 
 ```bash
-git clone https://github.com/66964432/cumob-oneclick-installer.git
+git clone https://github.com/cumob/cumob-oneclick-installer.git
 cd cumob-oneclick-installer
 bash install.sh
 ```
@@ -197,7 +201,7 @@ bash install.sh
 Windows PowerShell：
 
 ```powershell
-git clone https://github.com/66964432/cumob-oneclick-installer.git
+git clone https://github.com/cumob/cumob-oneclick-installer.git
 cd cumob-oneclick-installer
 .\install.ps1
 ```
@@ -271,7 +275,7 @@ bash install.sh --all --no-prompt
 2. `~/.claude/skills/cumob-media-generation/SKILL.md` 存在；
 3. 可以使用 `/cumob-media` 命令。
 
-**Claude Desktop**：重启后检查 `cumob-media` 是否提供 `generate_image`、`generate_video` 两个工具。
+**Claude Desktop**：重启后检查 `cumob-media` 是否提供 `generate_image`、`generate_video` 两个工具；若已启用第三方推理模式，再发送一条聊天验证当前网关为 CUMOB。
 
 **Antigravity**：重启后检查 CUMOB 在线模型列表，并确认已加载 `cumob-media-generation`。媒体工具读取默认位置 `~/.gemini/config/config.json`；可用 `ANTIGRAVITY_CONFIG_PATH` 让安装器针对临时配置做测试。
 
@@ -347,7 +351,7 @@ api_key_model_discovery = true
 - 发行包与仓库都不包含真实 API Key
 - API Key 不作为命令行参数传递，也不会写入安装日志
 - Codex 新 Key 只写入 `auth.json` 的 `OPENAI_API_KEY`；
-- Claude Code 新 Key 写入 `settings.json` 的 `CUMOB_API_KEY` 和 `OPENAI_API_KEY`；
+- Claude Code Key 写入 `ANTHROPIC_AUTH_TOKEN`（Bearer 鉴权）和媒体 Skill 的 `CUMOB_API_KEY`；安装器不再新写入冗余的 `OPENAI_*` 变量；
 - 现有其他 auth / settings 字段会保留；
 - 不输入 Key 时，保留已有认证信息。
 
@@ -378,12 +382,13 @@ bash install.sh --dry-run
 自定义 Codex / Claude Code 目录：
 
 ```bash
-CODEX_HOME="/custom/codex" CLAUDE_HOME="/custom/claude" bash install.sh
+CODEX_HOME="/custom/codex" CLAUDE_HOME="/custom/claude" CLAUDE_DESKTOP_CHAT_CONFIG_DIR="$HOME/Library/Application Support/Claude-3p" bash install.sh
 ```
 
 ```powershell
 $env:CODEX_HOME = "D:\CodexHome"
 $env:CLAUDE_HOME = "$env:USERPROFILE\.claude"
+$env:CLAUDE_DESKTOP_CHAT_CONFIG_DIR = "$env:APPDATA\Claude-3p"
 .\install.ps1
 ```
 
@@ -396,8 +401,8 @@ bash install.sh --dry-run
 自定义远程源：
 
 ```bash
-export CUMOB_INSTALLER_URL="https://github.com/66964432/cumob-oneclick-installer/archive/refs/heads/main.zip"
-export CUMOB_SKILL_URL="https://github.com/66964432/cumob-media-generation/archive/refs/heads/main.zip"
+export CUMOB_INSTALLER_URL="https://github.com/cumob/cumob-oneclick-installer/archive/refs/heads/main.zip"
+export CUMOB_SKILL_URL="https://github.com/cumob/cumob-media-generation/archive/refs/heads/main.zip"
 bash install.sh
 ```
 
@@ -423,8 +428,8 @@ $env:CUMOB_NODE_DIST_URL = "https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x
 - 能打开 GitHub
 - 没有被公司代理 / 防火墙拦截
 - 可访问：
-  - `https://github.com/66964432/cumob-oneclick-installer`
-  - `https://github.com/66964432/cumob-media-generation`
+  - `https://github.com/cumob/cumob-oneclick-installer`
+  - `https://github.com/cumob/cumob-media-generation`
 
 然后重新双击安装。
 
@@ -482,7 +487,7 @@ Claude Code 备份：
 也可以打开 **Windows PowerShell**，在可写的空目录中执行以下两行。确认第一行下载成功后，再执行第二行。
 
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/66964432/cumob-oneclick-installer/releases/latest/download/install-windows.cmd" -OutFile "install-windows.cmd" -ErrorAction Stop
+Invoke-WebRequest -Uri "https://github.com/cumob/cumob-oneclick-installer/releases/latest/download/install-windows.cmd" -OutFile "install-windows.cmd" -ErrorAction Stop
 .\install-windows.cmd
 ```
 
@@ -490,7 +495,7 @@ Invoke-WebRequest -Uri "https://github.com/66964432/cumob-oneclick-installer/rel
 
 ### 10. 无法访问 GitHub 或下载安装器失败怎么办？
 
-检查网络、代理和防火墙，确认能访问本项目的 [最新发布页](https://github.com/66964432/cumob-oneclick-installer/releases/latest) 和 [源码 ZIP](https://github.com/66964432/cumob-oneclick-installer/archive/refs/heads/main.zip)。能打开仓库主页但无法下载时，还需要检查代理 / 防火墙是否允许 GitHub 重定向后的下载域名，例如 `release-assets.githubusercontent.com` 和 `codeload.github.com`。
+检查网络、代理和防火墙，确认能访问本项目的 [最新发布页](https://github.com/cumob/cumob-oneclick-installer/releases/latest) 和 [源码 ZIP](https://github.com/cumob/cumob-oneclick-installer/archive/refs/heads/main.zip)。能打开仓库主页但无法下载时，还需要检查代理 / 防火墙是否允许 GitHub 重定向后的下载域名，例如 `release-assets.githubusercontent.com` 和 `codeload.github.com`。
 
 命令行下载失败时不要手动运行残留或未下载完整的入口文件。网络恢复后重新下载，也可以使用浏览器下载发布页中的入口文件再双击运行。安装过程中仍需访问 GitHub 获取最新安装逻辑和 Skill，仅下载入口文件无法完成离线安装。
 
